@@ -58,18 +58,26 @@ dialog::backdrop{background:rgba(0,0,0,.8)}
 .r{display:grid;grid-template-columns:1fr 1fr;gap:12px}
 footer{border-top:1px solid var(--line);padding:30px 5vw;color:var(--mu);font:italic 1.1rem var(--ser);display:flex;justify-content:space-between;flex-wrap:wrap;gap:12px}
 footer button{font:11px var(--san);letter-spacing:.2em;text-transform:uppercase;background:none;border:0;color:var(--mu);cursor:pointer}
+#auth{display:flex;align-items:center;gap:8px;flex-wrap:wrap}
+#auth .btn{padding:7px 12px;letter-spacing:.12em}
+.auth-email{font-size:10px;color:var(--mu);letter-spacing:.08em}
+.auth-note{font-size:12px;color:var(--mu);margin:8px 0 18px}
+.auth-error{color:#d99b92;font-size:13px;margin:8px 0}
 @media(max-width:720px){.intro{grid-template-columns:1fr}.it{grid-template-columns:1fr;gap:6px}.art{margin-left:0}.r{grid-template-columns:1fr}nav{gap:14px}}
 </style></head><body>
-<header><a class="logo" href="#home">Mission Polymath</a><nav id="nav"></nav></header>
+<header><a class="logo" href="#home">Mission Polymath</a><nav id="nav"></nav><div id="auth"></div></header>
 <main id="m"></main>
 <footer><span>Not a destination. A lifelong experiment.</span><span id="adm"></span></footer>
-<dialog id="dlg"></dialog>
+<dialog id="dlg"></dialog><dialog id="authdlg"></dialog>\n<script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2"></script>
 <script>
 const CATS=["Music & Sound","Philosophy","Psychology","Science & Technology","Art & Creativity","History & Culture","Writing & Ideas"];
 const GEN=["Rock","Pop","R&B","Hip-hop"];
 const NAV=[["home","Home"],["journal","Journal"],["archive","Archive"],["lab","Music Lab"],["vault","Ideas Vault"],["reading","Reading Room"],["about","About"]];
 const TYPES={journal:"Journal entry",idea:"Idea",book:"Book",track:"Music project"};
-let items=[],db=null,assets=null,canEdit=false,loaded=false,view={q:"",cat:""};
+const SUPABASE_URL="https://nsqcnilwftvmbtwjycud.supabase.co";
+const SUPABASE_KEY="sb_publishable_Gehez6KSmpkKLh7hY0q25A_ENlO96vy";
+const supabase=window.supabase.createClient(SUPABASE_URL,SUPABASE_KEY);
+let items=[],db=null,assets=null,canEdit=false,loaded=false,currentUser=null,view={q:"",cat:""};
 const $=s=>document.querySelector(s);
 const E=s=>String(s??"").replace(/[&<>"']/g,c=>({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
 const fmt=t=>new Date(t).toLocaleDateString("en-GB",{day:"numeric",month:"short",year:"numeric"});
@@ -115,10 +123,49 @@ else if(t.dataset.q){view.q=t.dataset.q;render()}
 else if(t.dataset.cat){location.hash="journal";setTimeout(()=>{view.cat=t.dataset.cat;render()},0)}
 else if(t.dataset.new)form(t.dataset.new);
 else if(t.dataset.edit)form(null,items.find(i=>i.id===t.dataset.edit));
-else if(t.dataset.del){if(!confirm("Delete this permanently?"))return;await db.collection("items").doc(t.dataset.del).delete();if(location.hash.startsWith("#e-"))location.hash="journal"}
+else if(t.dataset.del){if(!confirm("Delete this permanently?"))return;const {error}=await supabase.from("items").delete().eq("id",t.dataset.del).eq("user_id",currentUser.id);if(error)alert("Delete failed: "+error.message);else if(location.hash.startsWith("#e-"))location.hash="journal";await refreshItems()}
 else if(t.id==="qs"){const b=$("#qi").value.trim();if(!b)return;await save({type:"idea",title:b.slice(0,50),body:b,tags:$("#qt").value.split(",").map(s=>s.trim()).filter(Boolean),created:Date.now()});}
 });
-async function save(d,id){try{const c=db.collection("items");if(id)await c.doc(id).set(d);else await c.add(d)}catch(err){alert("Could not save: "+(err.message||err.code))}}
+async function save(d,id){
+ if(!currentUser){alert("Please sign in first.");return}
+ const row={user_id:currentUser.id,type:d.type,title:d.title,body:d.body||"",cat:d.cat||null,author:d.author||null,status:d.status||null,rating:d.rating||0,fav:d.fav||"",notes:d.notes||"",tags:d.tags||[],img:d.img||"",created:d.created||Date.now()};
+ if(id)row.id=id;
+ const {error}=await supabase.from("items").upsert(row);
+ if(error){alert("Could not save: "+error.message);return}
+ await refreshItems();render();
+}
+async function refreshItems(){
+ if(!currentUser){items=[];loaded=true;render();return}
+ const {data,error}=await supabase.from("items").select("*").eq("user_id",currentUser.id).order("created",{ascending:false});
+ if(error){console.error(error);alert("Could not load entries: "+error.message);items=[]}
+ else items=(data||[]).map(r=>({...r,id:r.id,created:r.created||Date.parse(r.created_at)||Date.now()}));
+ loaded=true;render();
+}
+function authUI(){
+ const a=$("#auth");
+ if(currentUser){a.innerHTML=`<span class="auth-email">${E(currentUser.email||"Signed in")}</span><button class="btn g" id="signout">Sign out</button>`;canEdit=true}
+ else {a.innerHTML=`<button class="btn" id="signin">Sign in</button><button class="btn g" id="signup">Create account</button>`;canEdit=false}
+}
+function authForm(mode){
+ const d=$("#authdlg");
+ d.innerHTML=`<h3 class="sec" style="margin-top:0">${mode==="signup"?"Create your account":"Welcome back"}</h3><p class="lead">Your journal is private to your account.</p><input id="auth-email" type="email" placeholder="Email address" autocomplete="email"><input id="auth-pass" type="password" placeholder="Password (at least 6 characters)" autocomplete="${mode==="signup"?"new-password":"current-password"}"><div id="auth-msg" class="auth-error"></div><div class="ed"><button class="btn" id="auth-go">${mode==="signup"?"Create account":"Sign in"}</button><button class="btn g" id="auth-cancel">Cancel</button></div>`;
+ d.showModal();$("#auth-cancel").onclick=()=>d.close();
+ $("#auth-go").onclick=async()=>{const email=$("#auth-email").value.trim(),password=$("#auth-pass").value;$("#auth-msg").textContent="";if(!email||!password){$("#auth-msg").textContent="Enter your email and password.";return}
+ const res=mode==="signup"?await supabase.auth.signUp({email,password}):await supabase.auth.signInWithPassword({email,password});
+ if(res.error){$("#auth-msg").textContent=res.error.message;return}
+ if(mode==="signup"&&!res.data.session){$("#auth-msg").textContent="Account created. Check your email to confirm, then sign in.";return}
+ d.close();await initAuth();
+ };
+}
+$("#auth").addEventListener("click",async e=>{
+ if(e.target.id==="signin")authForm("signin");
+ if(e.target.id==="signup")authForm("signup");
+ if(e.target.id==="signout"){await supabase.auth.signOut();await initAuth()}
+});
+async function initAuth(){
+ const {data}=await supabase.auth.getSession();currentUser=data.session?.user||null;authUI();await refreshItems();
+}
+
 function form(type,i){const d=$("#dlg");type=type||i.type;i=i||{};
 const catOpts=(type==="track"?GEN:allCats()).map(c=>`<option ${i.cat===c?"selected":""}>${E(c)}</option>`).join("");
 d.innerHTML=`<h3 class="sec" style="margin-top:0">${i.id?"Edit":"New"} · ${TYPES[type]}</h3>
@@ -137,14 +184,5 @@ if(type==="book"){o.author=g("#f-a");o.status=g("#f-s");o.rating=+$("#f-r").valu
 if(type==="track")o.status=g("#f-s");
 await save(o,i.id);d.close()}}
 render();
-(async()=>{try{
-const c=window.claude;if(!c){loaded=true;render();return}
-const u=await c.use("user");canEdit=u?await u.canEdit():false;
-assets=canEdit?await c.use("assets"):null;
-db=await c.use("db");
-if(!db){loaded=true;render();return}
-setTimeout(()=>{if(!loaded){loaded=true;render()}},10000);
-db.collection("items").onSnapshot(s=>{items=s.docs.map(d=>({id:d.id,...d.data()}));loaded=true;
-if(!document.activeElement||!/INPUT|TEXTAREA/.test(document.activeElement.tagName))render()},()=>{loaded=true;render()});
-}catch(e){loaded=true;render()}})();
+(async()=>{try{await initAuth();supabase.auth.onAuthStateChange(()=>{setTimeout(initAuth,0)});}catch(e){loaded=true;render();console.error(e)}})();
 </script></body></html>
